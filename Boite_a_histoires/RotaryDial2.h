@@ -8,11 +8,13 @@ public:
   static int available();
   static int readPulses();
   static int read();
+  static void reset();
 private:
-  static unsigned long lastHigh;
-  static int pulseCount;
+  /* Modifiées dans l'interruption change() : volatile pour que loop() lise toujours la vraie valeur */
+  static volatile unsigned long lastHigh;
+  static volatile int pulseCount;
   static int interruptPin;
   static int maxDialNumbers;
   static void change();
-  static int last;
+  static volatile int last;
 };

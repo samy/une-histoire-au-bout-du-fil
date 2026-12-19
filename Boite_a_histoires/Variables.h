@@ -4,32 +4,23 @@ int count;
 int lastState = LOW;
 int trueState = LOW;
 long unsigned int lastStateChangeTime = 0;
-int cleared = 0;
 long unsigned int dialHasFinishedRotatingAfterMs = 100;
 long unsigned int debounceDelay = 10;
 
-int volume = 0;
 int lastVolume = -1;
-#define IS_RP2040 true
 
-
-//#if !IS_RP2040  // Using a soft serial port
-//#include <SoftwareSerial.h>
-//SoftwareSerial softSerial(/*rx =*/9, /*tx =*/10);
-//#define mySoftwareSerial softSerial
-//#else
+/* Liaison série matérielle vers le DFPlayer */
 #define mySoftwareSerial Serial1
-//#endif
-//#define mySoftwareSerial Serial1
 
 DFRobotDFPlayerMini myDFPlayer;
-int numberSpecified = -1;
 unsigned long timeSinceLastIntroPlay = 0;
-int phoneStatus = 0;
+/* État du combiné */
+enum PhoneState {
+  HUNG_UP,  /* raccroché */
+  OFF_HOOK  /* décroché */
+};
+PhoneState phoneState = HUNG_UP;
 int audioFilesCount = 0;
-bool currentState = 0;
-
-bool isFirstPlaySinceHangUp = true;
 
 int dialedNumbers[DIALED_NUMBERS_MAX] = {};
 int dialedIndex = 0;
@@ -41,7 +32,17 @@ int randomFileToPlay = 0;
 // Cadran FR
 #define PIN_PULSE D10
 #define PIN_HANG D3
-#define PIN_VOLUME A1
+#ifndef PIN_VOLUME
+#define PIN_VOLUME D0 /* Nouvelle carte : D0. Anciennes cartes : définir PIN_VOLUME D1 dans le .ino */
+#endif
+
+#ifndef ENABLE_RING
+#define ENABLE_RING false  //A activer quand la carte sonnerie est branchée
+#endif
+
+// Carte sonnerie
+#define PIN_RING_IN1 D2
+#define PIN_RING_IN2 D9
 
 // Cadran UK
 //#define PIN_PULSE 2
@@ -53,10 +54,6 @@ int randomFileToPlay = 0;
 
 #ifndef VOLUME_HANDLING
 #define VOLUME_HANDLING false  //A activer pour avoir la gestion du volume sur le PIN PIN_VOLUME
-#endif
-
-#ifndef USE_KEYPAD
-#define USE_KEYPAD false  //A activer pour gérer un téléphone S63 à touches
 #endif
 
 #ifndef KEYPAD_ROWS_NUMBER
@@ -71,8 +68,9 @@ int randomFileToPlay = 0;
 #define KEYPAD_REVERSED_MATRIX false
 #endif
 
-#define DIALER_TYPE_ROTARY "rotary"
-#define DIALER_TYPE_KEYPAD "keypad"
+/* Types de cadran : des nombres et non des chaînes, pour que la comparaison avec == soit fiable */
+#define DIALER_TYPE_ROTARY 1
+#define DIALER_TYPE_KEYPAD 2
 
 #ifndef DIALER_TYPE
 #define DIALER_TYPE DIALER_TYPE_ROTARY
@@ -118,7 +116,5 @@ char keys[ROWS][COLS] = {
   { '3', '2', '1' }
 };
 #endif
-byte rowPins[ROWS] = { 7, 6, 5, 4 };  //connect to the row pinouts of the keypad
-byte colPins[COLS] = { 3, 2, 1 };     //connect to the column pinouts of the keypad
-const int possibleFoldersForRandomByTrack = 10;
-int tracks[possibleFoldersForRandomByTrack] = {0, 0};
+byte rowPins[ROWS] = { 4, 3, 2, 1 };  //connect to the row pinouts of the keypad
+byte colPins[COLS] = { 7, 6, 5 };

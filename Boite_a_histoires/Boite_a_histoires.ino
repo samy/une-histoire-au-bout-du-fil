@@ -16,20 +16,21 @@
 #define DIAL_RANDOM false                 /* Si le cadran doit lire au hasard */
 #define DIALER_TYPE DIALER_TYPE_ROTARY    /* Type : DIALER_TYPE_KEYPAD clavier à touches, DIALER_TYPE_ROTARY cadran rotatif */
 #define DIALER_COUNTRY "FR"               /* FR pour cadrans français, UK pour britanniques */
-#define DIALED_NUMBERS_MAX 1              /* Nombre maximal de numéros (1 : 10 chiffres, 2 : 100 chiffres, etc) */
+#define DIALED_NUMBERS_MAX 2              /* Nombre maximal de numéros (1 : 10 chiffres, 2 : 100 chiffres, etc) */
 #define STORAGE_DEVICE DFPLAYER_DEVICE_SD /* Support de stockage: DFPLAYER_DEVICE_SD pour SD, DFPLAYER_DEVICE_U_DISK pour clé USB */
 #define LED_ENABLE false                  /* Activation de la LED d'indication de fonctionnement */
-#define LED_PIN D9                        /* Gestion de la LED */
+#define LED_PIN D0                        /* Gestion de la LED (attention : sur la nouvelle carte, D0 sert au potentiomètre) */
 #define USE_BOUNCE_INSTEAD_OF_DIRECT 0    /* Pour des systèmes de raccrochage un peu sensibles */
+#define ENABLE_RING false                 /* Activation de la carte sonnerie (RING_IN1 sur D2, RING_IN2 sur D9) */
 
-#define KEYPAD_REVERSED_MATRIX true
+#define KEYPAD_REVERSED_MATRIX false
 
-#define RANDOM_PLAY_ON_HANG false             /* Activation du mode Lecture automatique et aléatoire au décrochage de l'appareil */
-#define RANDOM_PLAY_ON_HANG_START_ON_TRACK -1 /* En mode aléatoire, le numéro du morceau joué au démarrage */
-#define USE_SOFTWARE_RANDOM false             /* Lecture aléatoire en se basant sur le nombre de fichiers, dans le cas ou randomAll() marche mal */
+#define RANDOM_PLAY_ON_HANG true             /* Activation du mode Lecture automatique et aléatoire au décrochage de l'appareil */
+#define RANDOM_PLAY_ON_HANG_START_ON_TRACK 1 /* En mode aléatoire, le numéro du morceau joué au démarrage */
+#define USE_SOFTWARE_RANDOM false            /* Lecture aléatoire en se basant sur le nombre de fichiers, dans le cas ou randomAll() marche mal */
 
 #define VOLUME_HANDLING true /* Activation de la molette de volume branchée sur le PIN PIN_VOLUME */
-#define MAX_VOLUME 25        /* Volume maximal quand la molette est au maximum */
+#define MAX_VOLUME 30        /* Volume maximal quand la molette est au maximum */
 
 #define HANG_REVERSE false /* Inversion du raccrochage, selon les appareils */
 
@@ -38,11 +39,11 @@
 #define EXTRA_HANG_PIN A2       /* PIN du bouton supplémentaire de raccrochage */
 #define EXTRA_HANG_REVERSE true /* Si le fonctionnement de ce bouton supplémentaire est inversé */
 
-#define RANDOM_IN_FOLDER_BY_DIAL_NUMBER true       /* Permet de jouer en aléatoire les fichiers du dossier indiqué par le cadran */
-#define RANDOM_IN_FOLDER_BY_DIAL_NUMBER_INTRO true /* Permet de jouer une intro si RANDOM_IN_FOLDER_BY_DIAL_NUMBER est activé */
+#define RANDOM_IN_FOLDER_BY_DIAL_NUMBER false       /* Permet de jouer en aléatoire les fichiers du dossier indiqué par le cadran */
+#define RANDOM_IN_FOLDER_BY_DIAL_NUMBER_INTRO false /* Permet de jouer une intro si RANDOM_IN_FOLDER_BY_DIAL_NUMBER est activé */
 
 
-// Inclusion des valeurs par défaut pour celles qui n'ont pas été personnalisées ci-dessus
+// Inclusion des valeurs par défaut pour celles q ui n'ont pas été personnalisées ci-dessus
 #include "Variables.h"
 
 Keypad_MC17 keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS, I2CADDR);
@@ -51,12 +52,25 @@ Keypad_MC17 keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS, I2CADDR);
 Bounce2::Button button = Bounce2::Button();
 
 void setup() {
+  /* Optionnel: carte sonnerie. Commandes à 0 dès la mise sous tension pour que la haute tension reste coupée */
+  if (ENABLE_RING) {
+    pinMode(PIN_RING_IN1, OUTPUT);
+    digitalWrite(PIN_RING_IN1, LOW);
+    pinMode(PIN_RING_IN2, OUTPUT);
+    digitalWrite(PIN_RING_IN2, LOW);
+  }
+
+  /* Laisse le DFPlayer démarrer avant de lui parler */
   delay(3000);
 
   pinMode(PIN_HANG, INPUT_PULLUP);
   button.attach(PIN_HANG, INPUT_PULLUP);
   button.interval(5);
-  button.setPressedState(HANG_REVERSE ? 1 : 0);
+  /* L'état "pressé" correspond au combiné raccroché, comme dans la lecture directe de isHangedUp() */
+  button.setPressedState(HANG_REVERSE ? LOW : HIGH);
+
+  /* Initialisation du hasard avec le générateur matériel du RP2040, sinon le tirage est le même à chaque démarrage */
+  randomSeed(rp2040.hwrand32());
 
   /* Optionnel: Gestion du volume */
   if (VOLUME_HANDLING) {
@@ -92,41 +106,26 @@ void setup() {
     }
   }
 
-  /* Connexion au DFPlayer */
-  if (!myDFPlayer.begin(mySoftwareSerial, true, true)) {  //Use softwareSerial to communicate with mp3.
-    Serial.println("bad");
-    return;
+  /* Connexion au DFPlayer : nouvel essai toutes les 5 s tant qu'il ne répond pas (carte SD lente, DFPlayer pas prêt...) */
+  while (!myDFPlayer.begin(mySoftwareSerial, true, true)) {
+    Serial.println("DFPlayer not responding, retrying in 5 s");
+    delay(5000);
   }
   Serial.println("Starting successfully");
 
   myDFPlayer.outputDevice(STORAGE_DEVICE);
   myDFPlayer.pause();
 
+  /* Laisse le DFPlayer lire la carte SD (ou la clé USB) avant de compter les fichiers */
   delay(3000);
   if (RANDOM_PLAY_ON_HANG) {
-    audioFilesCount = myDFPlayer.readFileCounts(DFPLAYER_DEVICE_SD);
+    audioFilesCount = myDFPlayer.readFileCounts(STORAGE_DEVICE);
     Serial.print("Audio files count");
     Serial.println(audioFilesCount);
   }
   printSettingsToConsole();
 
-  if (RANDOM_IN_FOLDER_BY_DIAL_NUMBER) {
-    for (int i = 1; i < possibleFoldersForRandomByTrack; i++) {
-      // Query the total number of microSD card files
-      tracks[i - 1] = myDFPlayer.readFileCountsInFolder(i);
-      if (tracks[i - 1] == -1) {
-        tracks[i - 1] = 0;
-      }
-      delay(200);
-
-      Serial.print("Find ");
-      Serial.print(tracks[i - 1]);
-      Serial.print(" tracks in folder 0");
-      Serial.print(i - 1);
-      Serial.println(".");
-    }
-  }
-  myDFPlayer.volume(14);
+  myDFPlayer.volume(MAX_VOLUME);
 }
 
 void loop() {
@@ -135,10 +134,13 @@ void loop() {
 
     int volume = getVolume();
 
-    if (lastVolume <= 0 || abs(lastVolume - volume) > 30) {
+    /* lastVolume vaut -1 seulement au premier tour ; en butée basse (0), on ne renvoie plus le volume à chaque tour */
+    if (lastVolume < 0 || abs(lastVolume - volume) > 30) {
       lastVolume = volume;
 
       delay(200);
+      Serial.print("Volume changed to ");
+      Serial.println(map(volume, 0, 1023, 0, MAX_VOLUME));
       myDFPlayer.volume(map(volume, 0, 1023, 0, MAX_VOLUME));
       delay(100);
     }
@@ -153,20 +155,26 @@ void loop() {
 
     Serial.println("Offline");
     delay(200);
-    if (phoneStatus != 0) {
+    if (phoneState != HUNG_UP) {
       myDFPlayer.pause();
     }
 
-    phoneStatus = 0;
+    phoneState = HUNG_UP;
     dialedIndex = 0;
+    numberDialed = -1;
+    /* On oublie les impulsions du cadran reçues avant ou pendant le raccrochage, sinon elles seraient lues comme un chiffre au décroché suivant */
+    if (DIALER_ENABLE && DIALER_TYPE == DIALER_TYPE_ROTARY) {
+      RotaryDial2::reset();
+    }
     return;
   } else {
-    if (phoneStatus == 0) {
+    /* Premier tour après le décroché */
+    if (phoneState == HUNG_UP) {
       myDFPlayer.available();
 
       delay(300);
       /* Si l'option de lecture aléatoire au décrochage est activée, on joue un audio au hasard
-      le changement de phoneStatus évite qu'il soit joué plusieurs fois */
+      le changement de phoneState évite qu'il soit joué plusieurs fois */
       if (RANDOM_PLAY_ON_HANG) {
         if (RANDOM_PLAY_ON_HANG_START_ON_TRACK != -1) {
           Serial.print("Play on start: track ");
@@ -178,7 +186,7 @@ void loop() {
 
             myDFPlayer.randomAll();
           } else {
-            int randomFileNumber = random(1, audioFilesCount);
+            int randomFileNumber = random(1, audioFilesCount + 1); /* random() exclut la borne haute */
             Serial.print("Random play (software) on start:");
             Serial.println(randomFileNumber);
 
@@ -188,18 +196,19 @@ void loop() {
       } else {
         Serial.println("No random");
       }
+      numberDialed = -1;
       dialedIndex = 0;
-      phoneStatus = 1;
+      phoneState = OFF_HOOK;
+
+      /* Le message d'intro ne se joue qu'au décroché */
+      if (needToPlayIntro()) {
+        Serial.println("Playing intro");
+        playIntro();
+      }
     }
   }
-
-  if (timeSinceLastIntroPlay == 99999 || (phoneStatus == 1 && needToPlayIntro())) {
-    Serial.println("needToPlayIntro?");
-    phoneStatus = 2;
-    playIntro();
-  }
-  phoneStatus = 2;
   if (DIALER_ENABLE) {
+    numberDialed = -1;
     if (DIALER_TYPE == DIALER_TYPE_KEYPAD) {
       char key = keypad.getKey();
       if (key) {
@@ -211,7 +220,6 @@ void loop() {
         if (RotaryDial2::available()) {
 
           delay(200);
-
           numberDialed = RotaryDial2::read();
         }
       }
@@ -240,7 +248,7 @@ void loop() {
         return;
       }
       for (int i = 0; i < dialedIndex; i++) {
-        finalDialedNumber += pow(10, DIALED_NUMBERS_MAX - 1 - i) * dialedNumbers[i];
+        finalDialedNumber = finalDialedNumber * 10 + dialedNumbers[i]; /* 1 puis 2 donne 12 */
         dialedNumbers[i] = 0;
       }
       dialedIndex = 0;
@@ -257,9 +265,22 @@ void loop() {
         Serial.println(finalDialedNumber);
         if (RANDOM_IN_FOLDER_BY_DIAL_NUMBER) {
           Serial.println("RANDOM_IN_FOLDER_BY_DIAL_NUMBER");
+          /* Nombre de fichiers du dossier composé, lu au moment de l'appel (dossiers 01 à 99 ; le 0 seul vaut 10) */
+          int filesInFolder = 0;
+          if (finalDialedNumber >= 1 && finalDialedNumber <= 99) {
+            filesInFolder = myDFPlayer.readFileCountsInFolder(finalDialedNumber);
+          }
           Serial.print("How many files in this folder ? ");
-          Serial.println(tracks[finalDialedNumber]);
-          randomFileToPlay = random(1, tracks[finalDialedNumber]);
+          Serial.println(filesInFolder);
+          if (filesInFolder <= 0) {
+            Serial.print("Folder empty or missing: ");
+            Serial.println(finalDialedNumber);
+            numberDialed = -1;
+            finalDialedNumber = 0;
+            return;
+          }
+          //random excludes the last value so we add +1
+          randomFileToPlay = random(1, filesInFolder + 1);
 
           // if (RANDOM_IN_FOLDER_BY_DIAL_NUMBER_INTRO) {
           //   Serial.print("Intro from folder ");
@@ -298,7 +319,7 @@ void loop() {
 /* Récupération de l'état de décroché/raccroché */
 bool isHangedUp() {
   if (USE_BOUNCE_INSTEAD_OF_DIRECT) {
-    return button.pressed();
+    return button.isPressed(); /* état courant, et non le front de passage */
   }
   return (HANG_REVERSE ? 0 : 1) == digitalRead(PIN_HANG);
 }
@@ -339,7 +360,6 @@ int getUkRotaryDialerNumber() {
       numberDialed = count % 10;
       needToPrint = 0;
       count = 0;
-      cleared = 0;
     }
   }
 
@@ -444,16 +464,17 @@ void printSettingsToConsole() {
     } else {
       printf("  * Max numbers: %d\n", int(pow(10, DIALED_NUMBERS_MAX)));
     }
-    printf("  * Type: %s\n", DIALER_TYPE);
+    printf("  * Type: %s\n", DIALER_TYPE == DIALER_TYPE_KEYPAD ? "keypad" : "rotary");
     if (DIALER_TYPE == DIALER_TYPE_KEYPAD) {
       printf("  * Matrix reversed: %s\n", boolToEnabled(KEYPAD_REVERSED_MATRIX));
     }
     printf("  * Country: %s\n", DIALER_COUNTRY);
   }
   printf("* Storage type : %s\n", STORAGE_DEVICE == DFPLAYER_DEVICE_U_DISK ? "USB" : "SD");
+  printf("* Ring board : %s\n", boolToEnabled(ENABLE_RING));
   printf("* LED : %s\n", boolToEnabled(LED_ENABLE));
   if (LED_ENABLE) {
-    printf("  * LED pin: %s\n", LED_PIN);
+    printf("  * LED pin: %d\n", (int)LED_PIN);
   }
   printf("* Volume handling : %s\n", boolToEnabled(VOLUME_HANDLING));
   if (VOLUME_HANDLING) {
@@ -466,7 +487,7 @@ void printSettingsToConsole() {
   }
   if (EXTRA_HANG) {
     printf("* Use extra hang switch : %s\n", boolToEnabled(EXTRA_HANG));
-    printf("  * Pin: %s\n", EXTRA_HANG_PIN);
+    printf("  * Pin: %d\n", (int)EXTRA_HANG_PIN);
     printf("  * Reversed: %s\n", boolToEnabled(EXTRA_HANG_REVERSE));
   }
 
