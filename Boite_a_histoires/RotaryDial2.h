@@ -6,6 +6,7 @@ class RotaryDial2 {
 public:
   static void setup(int PulsePin, int MaxDialNumbers);
   static int available();
+  static bool isDialing();
   static int readPulses();
   static int read();
 private:

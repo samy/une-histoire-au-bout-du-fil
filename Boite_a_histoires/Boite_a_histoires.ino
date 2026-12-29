@@ -26,6 +26,8 @@
 
 #define RANDOM_PLAY_ON_HANG true              /* Activation du mode Lecture automatique et aléatoire au décrochage de l'appareil */
 #define RANDOM_PLAY_ON_HANG_START_ON_TRACK -1 /* En mode aléatoire, le numéro du morceau joué au démarrage */
+#define RANDOM_PLAY_AFTER_AUDIO true          /* Quand un audio se termine, en enchaîner un autre au hasard (jamais celui qui vient d'être joué) */
+#define RANDOM_PLAY_AFTER_AUDIO_DELAY 2       /* Silence en secondes avant cet audio enchaîné (décimales possibles : 0.5) */
 
 #define VOLUME_HANDLING true /* Activation de la molette de volume branchée sur le PIN PIN_VOLUME */
 #define MAX_VOLUME 25        /* Volume maximal quand la molette est au maximum */
@@ -73,7 +75,7 @@ int countAudioFiles() {
   return filesCount;
 }
 
-/* Dernier numéro tiré au hasard au décrochage (0 : aucun tirage depuis la mise sous tension) */
+/* Dernier numéro tiré au hasard, au décrochage ou à l'enchaînement (0 : aucun tirage depuis la mise sous tension) */
 int lastRandomFileNumber = 0;
 
 /* Comme random(minValue, maxValue), mais ne renvoie jamais "previous", sauf s'il n'y a qu'une valeur possible.
@@ -84,6 +86,79 @@ int randomExcept(int minValue, int maxValue, int previous) {
   }
   int value = random(minValue, maxValue - 1);
   return value >= previous ? value + 1 : value;
+}
+
+/* Enchaînement (RANDOM_PLAY_AFTER_AUDIO) : heure du dernier lancement d'audio, et droit d'enchaîner quand il se termine
+   (non après l'intro, qui attend un numéro, ni après randomAll(), où le DFPlayer enchaîne déjà tout seul) */
+unsigned long lastPlayStartTime = 0;
+bool canChainAfterPlay = false;
+
+/* Audio terminé dont on attend la fin du silence avant d'enchaîner (0 : aucun), et heure de sa fin */
+int chainAfterFileNumber = 0;
+unsigned long chainSilenceStartTime = 0;
+
+/* Le DFPlayer envoie souvent son message de fin en double : vrai si la même fin a déjà été reçue il y a moins d'une seconde */
+bool isDuplicateFinish(int fileNumber) {
+  static int previousFileNumber = 0;
+  static unsigned long previousTime = 0;
+  bool isDuplicate = fileNumber == previousFileNumber && millis() - previousTime < 1000;
+  previousFileNumber = fileNumber;
+  previousTime = millis();
+  return isDuplicate;
+}
+
+/* À appeler juste après chaque lancement d'audio */
+void notePlayStart(bool canChain) {
+  lastPlayStartTime = millis();
+  canChainAfterPlay = canChain;
+  chainAfterFileNumber = 0;
+}
+
+/* Démarre le silence après la fin de "finishedFileNumber" (numéro global sur la carte, donné par le DFPlayer) */
+void startChainSilence(int finishedFileNumber) {
+  /* Le DFPlayer envoie souvent son message de fin en double : juste après un lancement, il concerne l'audio précédent */
+  if (!canChainAfterPlay || millis() - lastPlayStartTime < 1000) {
+    return;
+  }
+  /* Il faut au moins deux fichiers pour en jouer un différent (0 ou -1 : comptage en échec) */
+  if (audioFilesCount < 2) {
+    return;
+  }
+  canChainAfterPlay = false;  // Un doublon du message de fin ne relance pas le silence
+  chainAfterFileNumber = finishedFileNumber;
+  chainSilenceStartTime = millis();
+}
+
+/* Le cadran est en train de tourner */
+bool isDialInProgress() {
+  if (strcmp(DIALER_COUNTRY, "UK") == 0) {
+    return needToPrint;
+  }
+  return RotaryDial2::isDialing();
+}
+
+/* Une fois le silence écoulé, joue un audio au hasard, différent de celui qui vient de se terminer.
+   Appelée à chaque tour de loop(), sans delay() : le cadran et le raccrochage restent pris en compte pendant le silence */
+void playRandomAfterSilence() {
+  if (chainAfterFileNumber == 0) {
+    return;
+  }
+  /* Un numéro est commencé : c'est lui qui sera joué */
+  if (dialedIndex > 0) {
+    chainAfterFileNumber = 0;
+    return;
+  }
+  if (isDialInProgress() || millis() - chainSilenceStartTime < (unsigned long)(RANDOM_PLAY_AFTER_AUDIO_DELAY * 1000)) {
+    return;
+  }
+
+  lastRandomFileNumber = randomExcept(1, audioFilesCount + 1, chainAfterFileNumber);
+  Serial.print("Random play after audio ");
+  Serial.print(chainAfterFileNumber);
+  Serial.print(": ");
+  Serial.println(lastRandomFileNumber);
+  myDFPlayer.play(lastRandomFileNumber);
+  notePlayStart(true);
 }
 
 void setup() {
@@ -140,11 +215,7 @@ void setup() {
 
 
   delay(3000);
-  if (RANDOM_PLAY_ON_HANG) {
-    audioFilesCount = countAudioFiles();
-    Serial.print("Audio files count");
-    Serial.println(audioFilesCount);
-  }
+  audioFilesCount = countAudioFiles();
   myDFPlayer.outputDevice(STORAGE_DEVICE);
 
   myDFPlayer.pause();
@@ -184,8 +255,16 @@ void loop() {
       delay(100);
     }
   }
+  int finishedFileNumber = 0;  // Audio qui vient de se terminer (0 : aucun)
   if (myDFPlayer.available()) {
-    printDetail(myDFPlayer.readType(), myDFPlayer.read());  //Print the detail message from DFPlayer to handle different errors and states.
+    uint8_t type = myDFPlayer.readType();
+    int value = myDFPlayer.read();
+    if (type != DFPlayerPlayFinished) {
+      printDetail(type, value);  //Print the detail message from DFPlayer to handle different errors and states.
+    } else if (!isDuplicateFinish(value)) {
+      printDetail(type, value);
+      finishedFileNumber = value;
+    }
   }
   button.update();
 
@@ -200,6 +279,7 @@ void loop() {
 
     phoneStatus = 0;
     dialedIndex = 0;
+    chainAfterFileNumber = 0;
     return;
   } else {
     if (phoneStatus == 0) {
@@ -221,6 +301,7 @@ void loop() {
 
           myDFPlayer.play(randomFileNumber);
         }
+        notePlayStart(true);
       } else {
         Serial.println("No random");
       }
@@ -288,6 +369,7 @@ void loop() {
         Serial.print("randomDialedNumber=");
         Serial.println(finalDialedNumber);
         myDFPlayer.randomAll();
+        notePlayStart(false);
       } else {
         Serial.print("finalDialedNumber=");
         Serial.println(finalDialedNumber);
@@ -314,11 +396,20 @@ void loop() {
         } else {
           myDFPlayer.playMp3Folder(finalDialedNumber);
         }
+        notePlayStart(true);
       }
 
       numberDialed = -1;
       finalDialedNumber = 0;
       return;
+    }
+
+    /* Quand un audio se termine, on en enchaîne un autre après un silence */
+    if (RANDOM_PLAY_AFTER_AUDIO) {
+      if (finishedFileNumber > 0) {
+        startChainSilence(finishedFileNumber);
+      }
+      playRandomAfterSilence();
     }
   } else {
     /* Si le lecteur n'est pas actuellement en train de jouer */
@@ -363,6 +454,7 @@ void playIntro() {
 
   delay(1000);                 /* On laisse aux utilisateurs le temps de décrocher */
   myDFPlayer.playMp3Folder(0); /* L'intro est stockée dans le fichier commençant par 0000 dans le dossier MP3 */
+  notePlayStart(false);
 }
 
 int getUkRotaryDialerNumber() {
@@ -487,6 +579,7 @@ void printSettingsToConsole() {
     printf("  * Country: %s\n", DIALER_COUNTRY);
   }
   printf("* Storage type : %s\n", STORAGE_DEVICE == DFPLAYER_DEVICE_U_DISK ? "USB" : "SD");
+  printf("  * Audio files count: %d\n", audioFilesCount);
   printf("* LED : %s\n", boolToEnabled(LED_ENABLE));
   if (LED_ENABLE) {
     printf("  * LED pin: %s\n", LED_PIN);
@@ -498,6 +591,10 @@ void printSettingsToConsole() {
   printf("* Random play on hang : %s\n", boolToEnabled(RANDOM_PLAY_ON_HANG));
   if (RANDOM_PLAY_ON_HANG && -1 != RANDOM_PLAY_ON_HANG_START_ON_TRACK) {
     printf("  * First track on hang: %d\n", RANDOM_PLAY_ON_HANG_START_ON_TRACK);
+  }
+  printf("* Random play after audio : %s\n", boolToEnabled(RANDOM_PLAY_AFTER_AUDIO));
+  if (RANDOM_PLAY_AFTER_AUDIO) {
+    printf("  * Silence before next audio: %d ms\n", int(RANDOM_PLAY_AFTER_AUDIO_DELAY * 1000));
   }
   if (EXTRA_HANG) {
     printf("* Use extra hang switch : %s\n", boolToEnabled(EXTRA_HANG));
