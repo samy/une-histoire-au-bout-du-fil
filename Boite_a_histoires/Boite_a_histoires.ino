@@ -27,7 +27,6 @@
 
 #define RANDOM_PLAY_ON_HANG true             /* Activation du mode Lecture automatique et aléatoire au décrochage de l'appareil */
 #define RANDOM_PLAY_ON_HANG_START_ON_TRACK 1 /* En mode aléatoire, le numéro du morceau joué au démarrage */
-#define USE_SOFTWARE_RANDOM false            /* Lecture aléatoire en se basant sur le nombre de fichiers, dans le cas ou randomAll() marche mal */
 
 #define VOLUME_HANDLING true /* Activation de la molette de volume branchée sur le PIN PIN_VOLUME */
 #define MAX_VOLUME 30        /* Volume maximal quand la molette est au maximum */
@@ -50,6 +49,43 @@ Keypad_MC17 keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS, I2CADDR);
 
 // "Bouton" utilisé pour gérer le décrochage
 Bounce2::Button button = Bounce2::Button();
+
+/* Nombre de fichiers audio sur le support, ou -1 si le DFPlayer ne donne pas de réponse exploitable.
+   Un message en attente (carte en ligne, ACK perdu...) serait lu à la place de la réponse : on vide donc avant de demander, et on réessaie. */
+int countAudioFiles() {
+  int filesCount = -1;
+  for (int i = 0; i < 5; i++) {
+    while (myDFPlayer.available()) {
+      myDFPlayer.read();
+    }
+    myDFPlayer._isSending = false;  // N'attend plus un ACK perdu
+
+    filesCount = myDFPlayer.readFileCounts(STORAGE_DEVICE);
+    if (filesCount > 0) {
+      return filesCount;
+    }
+
+    Serial.print("Comptage KO, type=");
+    Serial.print(myDFPlayer._handleType);
+    Serial.print(" valeur=");
+    Serial.println(myDFPlayer._handleParameter);
+    delay(300);
+  }
+  return filesCount;
+}
+
+/* Dernier numéro tiré au hasard au décrochage (0 : aucun tirage depuis la mise sous tension) */
+int lastRandomFileNumber = 0;
+
+/* Comme random(minValue, maxValue), mais ne renvoie jamais "previous", sauf s'il n'y a qu'une valeur possible.
+   On tire parmi une valeur de moins, puis on décale d'un cran à partir de "previous" : pas de boucle, et les autres valeurs gardent toutes la même chance. */
+int randomExcept(int minValue, int maxValue, int previous) {
+  if (maxValue - minValue < 2 || previous < minValue || previous >= maxValue) {
+    return random(minValue, maxValue);
+  }
+  int value = random(minValue, maxValue - 1);
+  return value >= previous ? value + 1 : value;
+}
 
 void setup() {
   /* Optionnel: carte sonnerie. Commandes à 0 dès la mise sous tension pour que la haute tension reste coupée */
@@ -119,7 +155,7 @@ void setup() {
   /* Laisse le DFPlayer lire la carte SD (ou la clé USB) avant de compter les fichiers */
   delay(3000);
   if (RANDOM_PLAY_ON_HANG) {
-    audioFilesCount = myDFPlayer.readFileCounts(STORAGE_DEVICE);
+    audioFilesCount = countAudioFiles();
     Serial.print("Audio files count");
     Serial.println(audioFilesCount);
   }
@@ -181,17 +217,12 @@ void loop() {
           Serial.println(RANDOM_PLAY_ON_HANG_START_ON_TRACK);
           myDFPlayer.play(RANDOM_PLAY_ON_HANG_START_ON_TRACK);
         } else {
-          if (!USE_SOFTWARE_RANDOM) {
-            Serial.println("Random play on start");
+          int randomFileNumber = randomExcept(1, audioFilesCount + 1, lastRandomFileNumber); /* random() exclut la borne haute */
+          lastRandomFileNumber = randomFileNumber;
+          Serial.print("Random play on start:");
+          Serial.println(randomFileNumber);
 
-            myDFPlayer.randomAll();
-          } else {
-            int randomFileNumber = random(1, audioFilesCount + 1); /* random() exclut la borne haute */
-            Serial.print("Random play (software) on start:");
-            Serial.println(randomFileNumber);
-
-            myDFPlayer.play(randomFileNumber);
-          }
+          myDFPlayer.play(randomFileNumber);
         }
       } else {
         Serial.println("No random");
@@ -480,7 +511,6 @@ void printSettingsToConsole() {
   if (VOLUME_HANDLING) {
     printf("  * Max volume: %d\n", MAX_VOLUME);
   }
-  printf("* Use software random : %s\n", boolToEnabled(USE_SOFTWARE_RANDOM));
   printf("* Random play on hang : %s\n", boolToEnabled(RANDOM_PLAY_ON_HANG));
   if (RANDOM_PLAY_ON_HANG && -1 != RANDOM_PLAY_ON_HANG_START_ON_TRACK) {
     printf("  * First track on hang: %d\n", RANDOM_PLAY_ON_HANG_START_ON_TRACK);
