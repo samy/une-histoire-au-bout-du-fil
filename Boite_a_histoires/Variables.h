@@ -94,10 +94,6 @@ int randomFileToPlay = 0;
 #define MAX_VOLUME 30
 #endif
 
-#ifndef USE_SOFTWARE_RANDOM
-#define USE_SOFTWARE_RANDOM false
-#endif
-
 #define I2CADDR 0x20
 
 
@@ -121,4 +117,4 @@ char keys[ROWS][COLS] = {
 byte rowPins[ROWS] = { 7, 6, 5, 4 };  //connect to the row pinouts of the keypad
 byte colPins[COLS] = { 3, 2, 1 };     //connect to the column pinouts of the keypad
 const int possibleFoldersForRandomByTrack = 10;
-int tracks[possibleFoldersForRandomByTrack] = {0, 0};
+int tracks[possibleFoldersForRandomByTrack] = { 0, 0 };
