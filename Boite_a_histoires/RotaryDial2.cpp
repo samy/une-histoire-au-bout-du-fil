@@ -48,6 +48,11 @@ int RotaryDial2::available() {
   return (pulseCount > 0 && millis() - lastHigh > MS_DIGITEND);
 }
 
+/* Des impulsions ont été reçues, mais le chiffre n'a pas encore été lu */
+bool RotaryDial2::isDialing() {
+  return pulseCount > 0;
+}
+
 int RotaryDial2::readPulses() {
   /* Lecture et remise à zéro sans interruption entre les deux, pour ne pas perdre une impulsion */
   int ret = -1;

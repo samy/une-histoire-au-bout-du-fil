@@ -84,6 +84,14 @@ int randomFileToPlay = 0;
 #define RANDOM_PLAY_ON_HANG_START_ON_TRACK -1
 #endif
 
+#ifndef RANDOM_PLAY_AFTER_AUDIO
+#define RANDOM_PLAY_AFTER_AUDIO true
+#endif
+
+#ifndef RANDOM_PLAY_AFTER_AUDIO_DELAY
+#define RANDOM_PLAY_AFTER_AUDIO_DELAY 2
+#endif
+
 #ifndef RANDOM_IN_FOLDER_BY_DIAL_NUMBER
 #define RANDOM_IN_FOLDER_BY_DIAL_NUMBER false
 #endif
